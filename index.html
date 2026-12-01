@@ -135,6 +135,8 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:3px 0 1px;cursor:poi
      <label class="level-control" data-level="advanced"><span>Size range <b id="v_spread"></b></span><input type="range" id="spread" min="0" max="100" value="50"></label>
      <label class="level-control" data-level="advanced"><span>Number of faces <b id="v_poly"></b></span><input type="range" id="poly" min="0" max="100" value="30"></label>
      <label class="level-control" data-level="advanced"><span>Component variability <b id="v_irr"></b></span><input type="range" id="irr" min="0" max="100" value="40"></label>
+     <label class="level-control" data-level="advanced"><span>Spheres <b id="v_spheres"></b>%</span><input type="range" id="spheres" min="0" max="100" value="0"></label>
+     <label class="mode-control level-control" data-level="advanced" data-modes="bilateral radial metameric"><span>Spheres in center <b id="v_sphMid"></b>%</span><input type="range" id="sphMid" min="0" max="100" value="30"></label>
     </div>
    </section>
 
@@ -186,7 +188,7 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:3px 0 1px;cursor:poi
 <script>
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d');
 let cachedBodies=null,cachedKey='',viewZoom=1,viewPanX=0,viewPanY=0,ringAlpha=0,ringMode='both',ringTimer=null,ringFadeFrame=null,ringAnimStart=0,ringAnimFrom=0,ringAnimTo=0,ringAnimDuration=0;
-const ids=['n','size','spread','poly','irr','curve','cre','sym','yaw','pitch','lean','persp','legs','arms','apps','len','seg','light','air','op','rays','spikeVar','sphFaces','meta','metaTaper','metaCurve'];
+const ids=['n','size','spread','poly','irr','curve','cre','sym','yaw','pitch','lean','persp','legs','arms','apps','len','seg','light','air','op','rays','spikeVar','sphFaces','meta','metaTaper','metaCurve','spheres','sphMid'];
 function mk(s){let a=s>>>0;return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 const REG=[{x:-.05,y:-.62,z:.1,rx:.2,ry:.18,rz:.18,w:2,s:.8},{x:-.12,y:-.1,z:0,rx:.3,ry:.35,rz:.25,w:5,s:1.3},{x:-.12,y:.3,z:0,rx:.25,ry:.15,rz:.22,w:2,s:1}];
 const TW=REG.reduce((a,r)=>a+r.w,0);
@@ -204,12 +206,49 @@ function connect(arr){
  for(let i=1;i<ord.length;i++){const s=ord[i];let bj=null,bd=1e9;
   for(const q of placed){const d=Math.hypot(s.c[0]-q.c[0],s.c[1]-q.c[1],s.c[2]-q.c[2])-(s.rin+q.rin);if(d<bd){bd=d;bj=q}}
   if(bd>0){const dx=s.c[0]-bj.c[0],dy=s.c[1]-bj.c[1],dz=s.c[2]-bj.c[2],dd=Math.hypot(dx,dy,dz)||1,lim=(s.rin+bj.rin)*.85;
-   s.c=[bj.c[0]+dx/dd*lim,bj.c[1]+dy/dd*lim,bj.c[2]+dz/dd*lim]}
+   if(s.mid){const ex=bj.c[0],pyz=Math.hypot(dy,dz)||1,k=Math.sqrt(Math.max(0,lim*lim-ex*ex));
+    s.c=[0,bj.c[1]+dy/pyz*k,bj.c[2]+dz/pyz*k]}
+   else s.c=[bj.c[0]+dx/dd*lim,bj.c[1]+dy/dd*lim,bj.c[2]+dz/dd*lim]}
   placed.push(s)}
 }
+// Unit icosphere (2 subdivisions: 162 vertices, 320 triangles), shared by every sphere body.
+const ICO=(()=>{
+ // Icosahedron with a vertex on each pole (+Y / -Y) and two rings of five.
+ const V=[[0,-1,0]],ph=Math.atan(.5);
+ for(let k=0;k<5;k++){const a=k*Math.PI*2/5;V.push([Math.cos(ph)*Math.cos(a),-Math.sin(ph),Math.cos(ph)*Math.sin(a)])}
+ for(let k=0;k<5;k++){const a=(k+.5)*Math.PI*2/5;V.push([Math.cos(ph)*Math.cos(a),Math.sin(ph),Math.cos(ph)*Math.sin(a)])}
+ V.push([0,1,0]);
+ let F=[];
+ for(let k=0;k<5;k++){const k1=(k+1)%5;
+  F.push([0,1+k,1+k1],[1+k,6+k,1+k1],[6+k,6+k1,1+k1],[11,6+k1,6+k])}
+ for(let st=0;st<2;st++){
+  const cache=new Map(),mid=(a,b)=>{const k=a<b?a+'_'+b:b+'_'+a;let i=cache.get(k);
+   if(i===undefined){i=V.length;V.push(norm3(V[a].map((x,q)=>x+V[b][q])));cache.set(k,i)}return i};
+  const G=[];
+  for(const [a,b,c] of F){const ab=mid(a,b),bc=mid(b,c),ca=mid(c,a);G.push([a,ab,ca],[b,bc,ab],[c,ca,bc],[ab,bc,ca])}
+  F=G;
+ }
+ return{V,F};
+})();
+// A sphere body: always a true sphere (radius only), never stretched; sphere:true makes the rest of the
+// pipeline skip puffiness and treat it specially (faces, volume).
+function makeSphere(c,rad,tone){
+ return{c,V:ICO.V.map(v=>[v[0]*rad,v[1]*rad,v[2]*rad]),rin:rad*.9,tone,n:ICO.V.length,sphere:true};
+}
+// Slider -> probabilities. Body shapes get spheres first (all of them by 70%); limb segments only join in
+// later (from 50%, all of them at 100%), so low values give spheres in the body and few or none on limbs.
+const sphBody=v=>Math.min(1,v/.7),sphLimb=v=>Math.max(0,(v-.5)/.5);
+// Decides which shapes become spheres. Own random stream, so the rest of a figure is unaffected, and
+// shapes are ranked by a shuffled permutation (with a little jitter): the number of spheres is about share*T and a
+// higher slider value only ever adds spheres. Call once per shape; after T calls it falls back to plain randoms.
+function sphereSource(sd,T){
+ const rs=mk(sd),rank=Array.from({length:T},(_,i)=>i);
+ for(let i=T-1;i>0;i--){const j=Math.floor(rs()*(i+1));[rank[i],rank[j]]=[rank[j],rank[i]]}
+ let k=0;return()=>k<T?(rank[k++]+rs())/T:(k++,rs());
+}
 function makeFaces(s){
- const n=s.n,V=s.V,defs=[Array.from({length:n},(_,i)=>i),Array.from({length:n},(_,i)=>n+i)];
- for(let i=0;i<n;i++){const j=(i+1)%n;defs.push([i,j,n+j,n+i])}
+ const n=s.n,V=s.V,defs=s.sphere?ICO.F:[Array.from({length:n},(_,i)=>i),Array.from({length:n},(_,i)=>n+i)];
+ if(!s.sphere)for(let i=0;i<n;i++){const j=(i+1)%n;defs.push([i,j,n+j,n+i])}
  return defs.map(idx=>{let nx=0,ny=0,nz=0,cx=0,cy=0,cz=0;
   for(let i=0;i<idx.length;i++){const a=V[idx[i]],b=V[idx[(i+1)%idx.length]];
    nx+=(a[1]-b[1])*(a[2]+b[2]);ny+=(a[2]-b[2])*(a[0]+b[0]);nz+=(a[0]-b[0])*(a[1]+b[1]);cx+=a[0];cy+=a[1];cz+=a[2]}
@@ -227,6 +266,7 @@ function frame(w,tw){
 function generateUnit(P,seed,att){
  const rnd=mk(seed*7919+att*104729+1);
  const g=()=>Math.sqrt(-2*Math.log(1-rnd()))*Math.cos(6.2832*rnd());
+ const sphU=sphereSource(seed*86969+att*15485863+7,Math.max(1,P.symType==='asymmetry'?P.n:Math.ceil(P.n/2))),midR=mk(seed*104729+att*7919+31);
  function build(c,R,hx,hy,h,tpF,tone,ue,rk,cs,forceTp){
   const e=Math.min(4,Math.floor(P.poly*ue*4.99)),tp=forceTp!=null?forceTp:1-(1-tpF)*(e>0?P.poly:0);
   const K=[[hx,hy],[-hx,hy],[-hx,-hy],[hx,-hy]],base=[];
@@ -239,7 +279,7 @@ function generateUnit(P,seed,att){
   return{c,V:loc.map(v=>mul(R,v)),rin:Math.min(h,Math.min(hx,hy))*.9*(1+tpF)/2,tone,n:base.length};
  }
  function fresh(){
-  const rc=rnd(),rt=rnd(),g1=g(),g2=g(),g3=g(),ux=rnd(),uy=rnd(),g4=g(),gs=g(),gel=g(),uh=rnd(),utp=rnd(),ue=rnd();
+  const su=sphU(),mu=midR(),rc=rnd(),rt=rnd(),g1=g(),g2=g(),g3=g(),ux=rnd(),uy=rnd(),g4=g(),gs=g(),gel=g(),uh=rnd(),utp=rnd(),ue=rnd();
   const rk=[rnd(),rnd(),rnd(),rnd()],cs=[rnd(),rnd(),rnd(),rnd()],ra=[],gr=[];
   for(let i=0;i<3;i++){ra.push([rnd(),rnd()]);gr.push(g())}
   const tone=rnd();
@@ -252,6 +292,13 @@ function generateUnit(P,seed,att){
   const el=Math.exp(gel*P.irr*.5),hx=.707*r,hy=.707*r*el,h=r*(.35+uh*.9),tpF=Math.max(.5,1-utp*.4*(P.irr+.3));
   const tl=P.irr*.35+.05,kk=u=>u[0]<.5?0:Math.floor(u[1]*4);
   const R=rotm(kk(ra[0])*Math.PI/2+gr[0]*tl,kk(ra[1])*Math.PI/2+gr[1]*tl,kk(ra[2])*Math.PI/2+gr[2]*tl);
+  if(su<sphBody(P.spheres)){
+   // A sphere on the mirror plane (x=0) has no twin: one big sphere instead of two overlapping halves.
+   const onPlane=P.symType!=='asymmetry'&&mu<P.sphMid;
+   const sp=makeSphere(onPlane?[0,y,z]:[x,y,z],r*(onPlane?1.05:.85),tone);
+   if(onPlane)sp.mid=true;
+   return sp;
+  }
   return build([x,y,z],R,hx,hy,h,tpF,tone,ue,rk,cs,null);
  }
  // opt (standing legs only): lenMul scales every segment; foot:true makes the last
@@ -262,6 +309,7 @@ function generateUnit(P,seed,att){
   const rn=mk(seed*65537+att*977+sp.kind*131+sp.i*7919+11),u=[],gg=[];
   for(let i=0;i<64;i++)u.push(rn());
   for(let i=0;i<16;i++)gg.push(Math.sqrt(-2*Math.log(1-rn()))*Math.cos(6.2832*rn()));
+  const rsph=mk(seed*130363+att*977+sp.kind*131+sp.i*7919+23);
   const N=sp.n,fr=N>1?sp.i/(N-1):.5,kd=sp.kind;
   let ax,ay,az,d;
   if(kd===0){ax=-.12-u[0]*.1;ay=.2+u[1]*.15;az=(fr-.5)*.8+(u[2]-.5)*.08;d=[-(.3+u[3]*.8),(u[4]-.35)*1.2,(u[5]-.5)*.5]}
@@ -293,6 +341,15 @@ function generateUnit(P,seed,att){
    if(sx<0)R=[R[0].map(x=>-x),R[1],R[2]];
    const rk=[u[20+j*4],u[21+j*4],u[22+j*4],u[23+j*4]],cs=[u[36+j*4],u[37+j*4],u[38+j*4],u[39+j*4]];
    const customTp = 0.3 + 0.9 * u[45 + j];
+   // Ball instead of a prism (own random stream, so nothing else shifts; identical for both sides of a pair).
+   // It sits at the far end E of the segment, so a vertical foot still touches the floor exactly at E.
+   const su=rsph(),sf=rsph();
+   if(su<sphLimb(P.spheres)){
+    const rr=Math.max(.02,l*.5*(1+.3*sf)),bs=makeSphere([E[0]-d[0]*rr,E[1]-d[1]*rr,E[2]-d[2]*rr],rr,u[56+j]);
+    bs.limb=true;segs.push(bs);
+    S=[E[0]-d[0]*l*.15,E[1]-d[1]*l*.15,E[2]-d[2]*l*.15];
+    continue;
+   }
    const b=build(C,R,hx,hy,l/2,.7,u[56+j],u[52+j],rk,cs,customTp);
    b.limb=true;segs.push(b);
    S=[E[0]-d[0]*l*.15,E[1]-d[1]*l*.15,E[2]-d[2]*l*.15];
@@ -320,9 +377,9 @@ function generateUnit(P,seed,att){
    const ur=rnd(),f2=fresh(),sc=Math.exp(g()*a*.5),Rj=rotm(g()*a*.4,g()*a*.6,g()*a*1.2),jx=g(),jy=g(),jz=g();
    let m;
    if(ur<a*.5){m=f2;m.c[0]=Math.abs(m.c[0])}
-   else m={c:[-body.c[0]+jx*a*.25,body.c[1]+jy*a*.2,body.c[2]+jz*a*.1],rin:body.rin*sc,tone:body.tone,n:body.n,
+   else m={c:[-body.c[0]+jx*a*.25,body.c[1]+jy*a*.2,body.c[2]+jz*a*.1],rin:body.rin*sc,tone:body.tone,n:body.n,sphere:body.sphere,
     V:body.V.map(v=>mul(Rj,[-v[0]*sc,v[1]*sc,v[2]*sc]))};
-   out.push(m);
+   if(!(body.mid&&m!==f2))out.push(m);
   }
   connect(out);
   const core=out.slice(),kinds=[P.legs,P.arms,P.apps];
@@ -371,6 +428,7 @@ function generateUnit(P,seed,att){
 }
 // Volume of one convex body (bottom cap, top cap, side quads), via a tetrahedron fan from its centroid.
 function bodyVolume(s){
+ if(s.sphere){const r=Math.hypot(s.V[0][0],s.V[0][1],s.V[0][2]);return{vol:4/3*Math.PI*r*r*r,c:s.c.slice()}}
  const n=s.n,V=s.V,c=[0,0,0];
  for(const v of V){c[0]+=v[0]/V.length;c[1]+=v[1]/V.length;c[2]+=v[2]/V.length}
  const faces=[Array.from({length:n},(_,i)=>i),Array.from({length:n},(_,i)=>n+i)];
@@ -506,7 +564,7 @@ function makeBlock(P,rnd,g){
  const R=rotm(kk(ra[0])*Math.PI/2+gr[0]*tl,kk(ra[1])*Math.PI/2+gr[1]*tl,kk(ra[2])*Math.PI/2+gr[2]*tl);
  const loc=base.map(q=>[q[0],q[1],-h]).concat(base.map(q=>[q[0]*tp,q[1]*tp,h]));
  const b={c:[0,0,0],V:loc.map(v=>mul(R,v)),rin:Math.min(h,Math.min(hx,hy))*.9*(1+tpF)/2,tone,n:base.length};
- b.F=makeFaces(b);return b;
+ b.F=makeFaces(b);b.r=r;return b;
 }
 function generate(P,seed,att){
 
@@ -514,6 +572,7 @@ function generate(P,seed,att){
  if(mode==='bilateral'||mode==='asymmetry')return generateUnit(P,seed,att);
  const rng=mk(seed*32452843+att*49979687+97),rand=()=>rng();
  const transform=(body,M,offset,scale,center=[0,0,0],stretchY=1)=>{
+  if(body.sphere)stretchY=1;
   const apply=v=>{
    const q=[v[0],v[1]*stretchY,v[2]];
    return[
@@ -525,7 +584,7 @@ function generate(P,seed,att){
   const c0=body.c.map((v,i)=>v-center[i]);
   const c=apply(c0).map((v,i)=>v*scale+offset[i]);
   const V=body.V.map(v=>apply(v).map(x=>x*scale));
-  const b={c,V,rin:(body.rin||.1)*scale,tone:body.tone||rand(),n:body.n||V.length};
+  const b={c,V,rin:(body.rin||.1)*scale,tone:body.tone||rand(),n:body.n||V.length,sphere:body.sphere};
   if(stretchY!==1)b.F=makeFaces(b);
   else b.F=body.F?body.F.map(f=>({idx:f.idx.slice(),n:norm3([
    M[0][0]*f.n[0]+M[0][1]*f.n[1]+M[0][2]*f.n[2],
@@ -563,9 +622,11 @@ function generate(P,seed,att){
   const fn=norm3(f0.normal),va=SV[f0.indices[0]];
   const domainDir=()=>{const e=rand()<.5?mid1:mid2,w=[rand()+.05,rand()+.05,rand()+.05];return norm3(va.map((v,q)=>v*w[0]+e[q]*w[1]+fn[q]*w[2]))};
   const gauss=()=>Math.sqrt(-2*Math.log(1-rand()))*Math.cos(6.2832*rand());
-  const k=Math.max(1,Math.round(P.n/G.length)),piece=[];
+  const k=Math.max(1,Math.round(P.n/G.length)),piece=[],sphU=sphereSource(seed*86969+att*15485863+7,k);
   for(let j=0;j<k;j++){
-   const b=makeBlock(P,rand,gauss);
+   const b0=makeBlock(P,rand,gauss);
+   let b=b0;
+   if(sphU()<sphBody(P.spheres)){b=makeSphere([0,0,0],b0.r*.85,b0.tone);b.F=makeFaces(b)}
    if(j===0){const d=domainDir(),dr=coreIn*(.8+.3*rand());b.c=d.map(x=>x*dr)}
    else{
     const prev=piece[piece.length-1],rad=norm3(prev.c);
@@ -593,10 +654,13 @@ function generate(P,seed,att){
     }
     const k1=j>0?Math.exp((r3-.5)*vr*1.0):1,k2=j>0?Math.exp((r4-.5)*vr*1.2):1,asp=j>0?Math.exp((r5-.5)*vr*1.4):1;
     const l=Ls/ns*(1-.08*j)*k1,rad=Math.max(.02,P.size*(.62-.09*j)*k2),tp=Math.max(.3,Math.min(1.15,.7+(r6-.5)*vr*.9));
-    const body=prismBody(pos.map((x,q)=>x+dir[q]*l/2),frame(dir,0),n,rad,l/2,tp,rand(),asp);
+    const tn=rand(),ctr=pos.map((x,q)=>x+dir[q]*l/2);
+    let body;
+    if(mk(seed*1013+si*1777+ci*131+j*7919+att*31+99)()<sphLimb(P.spheres)){body=makeSphere(ctr,l*.55,tn);body.F=makeFaces(body)}
+    else body=prismBody(ctr,frame(dir,0),n,rad,l/2,tp,tn,asp);
     for(const g of G){
      // identical copies (a regular section on its own axis) are skipped; distinct ones (bent or flattened segments) are all kept
-     const key=body.V.map(w=>mul(g,[body.c[0]+w[0],body.c[1]+w[1],body.c[2]+w[2]]).map(x=>Math.round(x*400)).join(',')).sort().join('|');
+     const key=body.sphere?mul(g,body.c).map(x=>Math.round(x*400)).join(','):body.V.map(w=>mul(g,[body.c[0]+w[0],body.c[1]+w[1],body.c[2]+w[2]]).map(x=>Math.round(x*400)).join(',')).sort().join('|');
      if(seen.has(key))continue;seen.add(key);
      const jj=jit(g);out.push(transform(body,jj.M,jj.off,jj.sc,[0,0,0]));
     }
@@ -663,6 +727,7 @@ function project(bodies,P,lite){
   };
   for(const fc of s.F){
    const mm=fc.idx.length,N=fc.n,Wp=fc.idx.map(i=>[s.c[0]+s.V[i][0],s.c[1]+s.V[i][1],s.c[2]+s.V[i][2]]);
+   if(s.sphere){E(Wp[0],Wp[1],Wp[2],N);continue}
    const C=[0,0,0];for(const w of Wp){C[0]+=w[0]/mm;C[1]+=w[1]/mm;C[2]+=w[2]/mm}
    let rad=0;for(const w of Wp)rad+=Math.hypot(w[0]-C[0],w[1]-C[1],w[2]-C[2])/mm;
    const H=P.curve*.45*rad,B=[];
@@ -770,10 +835,10 @@ function good(polys,P){
 
 function params(){
  const v={};ids.forEach(k=>v[k]=+$(k).value);
- return{n:v.n,size:v.size/100,spread:v.spread/100,poly:v.poly/100,irr:v.irr/100,cre:v.cre/100,sym:v.sym/100,op:v.op/100,curve:v.curve/100,yaw:v.yaw,pitch:v.pitch,lean:v.lean,persp:v.persp/100,legs:v.legs,arms:v.arms,apps:v.apps,len:v.len/100,seg:v.seg,light:v.light/100,air:v.air/100,pal:$('pal').value,symType:$('symType').value,rays:v.rays,sphFaces:v.sphFaces,meta:v.meta,metaTaper:v.metaTaper,metaCurve:v.metaCurve,spikeVar:v.spikeVar/100};
+ return{n:v.n,size:v.size/100,spread:v.spread/100,poly:v.poly/100,irr:v.irr/100,cre:v.cre/100,sym:v.sym/100,op:v.op/100,curve:v.curve/100,yaw:v.yaw,pitch:v.pitch,lean:v.lean,persp:v.persp/100,legs:v.legs,arms:v.arms,apps:v.apps,len:v.len/100,seg:v.seg,light:v.light/100,air:v.air/100,pal:$('pal').value,symType:$('symType').value,rays:v.rays,sphFaces:v.sphFaces,meta:v.meta,metaTaper:v.metaTaper,metaCurve:v.metaCurve,spikeVar:v.spikeVar/100,spheres:v.spheres/100,sphMid:v.sphMid/100};
 }
 function geometryKey(P,seed){
- const keys=['n','size','spread','poly','irr','cre','sym','legs','arms','apps','len','seg','symType','rays','spikeVar','sphFaces','meta','metaTaper','metaCurve'];
+ const keys=['n','size','spread','poly','irr','cre','sym','legs','arms','apps','len','seg','symType','rays','spikeVar','sphFaces','meta','metaTaper','metaCurve','spheres','sphMid'];
  return JSON.stringify([seed,$('flt').checked,...keys.map(k=>P[k])]);
 }
 function render(){
@@ -1198,7 +1263,7 @@ function bodiesToOBJ(bodies,P,seed){
    if(nl<1e-12)continue; // вырожденная грань
    const sg=(nx*(C[0]-Cb[0])+ny*(C[1]-Cb[1])+nz*(C[2]-Cb[2]))<0?-1:1;
    const N=[sg*nx/nl,sg*ny/nl,sg*nz/nl];
-   if(!bulge){
+   if(!bulge||s.sphere){
     pushFace((sg<0?Wp:Wp.slice().reverse()).map(vid));
     continue;
    }
